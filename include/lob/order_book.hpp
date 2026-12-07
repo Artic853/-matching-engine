@@ -17,6 +17,8 @@
 #include <cassert>
 #include <cstdint>
 #include <memory>
+#include <stdexcept>
+#include <limits>
 #include <vector>
 
 namespace lob {
@@ -108,10 +110,9 @@ public:
     OrderBook(Price min_price, Price max_price, std::size_t expected_total_orders = 1 << 20,
               std::size_t expected_open_orders = 1 << 20)
         : min_price_(min_price),
-          num_ticks_(max_price - min_price + 1),
-          num_words_((num_ticks_ + 63) / 64),
+          num_ticks_(checked_ticks(min_price, max_price)),
+          num_words_(1 + (num_ticks_ - 1) / 64),
           alloc_(expected_open_orders) {
-        assert(max_price >= min_price);
         bids_.resize(static_cast<std::size_t>(num_ticks_));
         asks_.resize(static_cast<std::size_t>(num_ticks_));
         bid_bits_.assign(static_cast<std::size_t>(num_words_), 0);
@@ -121,12 +122,23 @@ public:
         trades_.reserve(1 << 16);
     }
 
+    OrderBook(const OrderBook&) = delete;
+    OrderBook& operator=(const OrderBook&) = delete;
+    OrderBook(OrderBook&&) = delete;
+    OrderBook& operator=(OrderBook&&) = delete;
+
+    ~OrderBook() {
+        // A heap-backed book may still contain resting orders at teardown.
+        for (auto& level : bids_) drain(level);
+        for (auto& level : asks_) drain(level);
+    }
+
     // Submits a limit order. Matches immediately against the opposite side
     // while it crosses; any remainder rests at `price` behind existing orders
     // at that level (price-time priority). Returns the order id, or
     // kInvalidOrderId if the order was rejected (bad price/qty).
     OrderId add_limit(Side side, Price price, Qty qty) {
-        std::int64_t idx = price - min_price_;
+        std::int64_t idx = price_index(price);
         if (idx < 0 || idx >= num_ticks_ || qty == 0) return kInvalidOrderId;
         OrderId id = next_id_++;
         index_.push_back(nullptr);
@@ -172,7 +184,7 @@ public:
         if (id >= index_.size() || new_qty == 0) return false;
         Order* o = index_[id];
         if (!o) return false;
-        std::int64_t new_idx = new_price - min_price_;
+        std::int64_t new_idx = price_index(new_price);
         if (new_idx < 0 || new_idx >= num_ticks_) return false;
         if (new_price == o->price && new_qty <= o->qty) {
             level(o->side, new_idx).total_qty -= o->qty - new_qty;
@@ -196,7 +208,7 @@ public:
     Price best_ask() const { return best_ask_ >= 0 ? min_price_ + best_ask_ : kNoPrice; }
 
     Qty qty_at(Side side, Price price) const {
-        std::int64_t idx = price - min_price_;
+        std::int64_t idx = price_index(price);
         if (idx < 0 || idx >= num_ticks_) return 0;
         const auto& levels = side == Side::Buy ? bids_ : asks_;
         return levels[static_cast<std::size_t>(idx)].total_qty;
@@ -210,6 +222,26 @@ public:
     void clear_trades() { trades_.clear(); }
 
 private:
+    static std::int64_t checked_ticks(Price low, Price high) {
+        const auto span = static_cast<std::uint64_t>(high) - static_cast<std::uint64_t>(low);
+        if (low == kNoPrice || low > high || span >= std::vector<PriceLevel>().max_size())
+            throw std::invalid_argument("invalid tick range or reserved price");
+        return static_cast<std::int64_t>(span + 1);
+    }
+
+    std::int64_t price_index(Price price) const {
+        const auto offset = static_cast<std::uint64_t>(price) - static_cast<std::uint64_t>(min_price_);
+        return offset < static_cast<std::uint64_t>(num_ticks_) ? static_cast<std::int64_t>(offset) : -1;
+    }
+
+    void drain(PriceLevel& level) {
+        while (level.head) {
+            Order* order = level.head;
+            level.head = order->next;
+            alloc_.release(order);
+        }
+    }
+
     PriceLevel& level(Side side, std::int64_t idx) {
         auto& levels = side == Side::Buy ? bids_ : asks_;
         return levels[static_cast<std::size_t>(idx)];
