@@ -4,6 +4,16 @@ A price-time priority matching engine in C++20, built around cache-friendly data
 structures and zero steady-state heap allocation, with a benchmark harness that
 measures throughput and per-operation latency percentiles (p50/p90/p99/p99.9).
 
+## Verify the library
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+```
+
+The book owns all resting orders. Keep it in a stable location and access it from a single thread. Reversed ranges and the reserved no-price sentinel throw `std::invalid_argument` at construction. Out-of-band requests fail without mutating the book. Size the dense price range and cumulative order index for your workload. The benchmark is a simulation with no exchange connectivity.
+
 ## Features
 
 - **Limit and market orders** with price-time (FIFO) priority and partial fills.

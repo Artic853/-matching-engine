@@ -167,7 +167,25 @@ static void test_heap_allocator_variant() {
     CHECK(b.open_orders() == 0);
 }
 
+static void test_extreme_prices() {
+    for (auto low : {Price{42}, kNoPrice}) {
+        bool rejected = false;
+        try { OrderBook<> invalid(low, 10, 4, 4); }
+        catch (const std::invalid_argument&) { rejected = true; }
+        CHECK(rejected);
+    }
+    OrderBook<HeapAllocator> b(-10, 100, 4);
+    auto id = b.add_limit(Side::Buy, 5, 10);
+    CHECK(!b.modify(id, INT64_MAX, 10));
+    CHECK(b.add_limit(Side::Sell, INT64_MIN, 2) == kInvalidOrderId);
+    CHECK(b.qty_at(Side::Buy, INT64_MAX) == 0);
+    CHECK(b.qty_at(Side::Buy, 5) == 10);
+    // Leave both sides occupied for the leak sanitizer.
+    b.add_limit(Side::Sell, 6, 3);
+}
+
 int main() {
+    test_extreme_prices();
     test_best_quotes();
     test_cross_trades_at_maker_price();
     test_fifo_within_level();
